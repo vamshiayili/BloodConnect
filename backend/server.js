@@ -5,9 +5,9 @@ import { createApp } from './app.js';
 import { initSocket } from './sockets/index.js';
 import { seedDatabaseIfEmpty } from './utils/seed.js';
 import { syncSnapshotToPython } from './services/pythonIntelService.js';
-import serverlessHandler from './api/index.js';
 
 const PORT = Number(process.env.PORT || 5000);
+const app = createApp();
 
 async function startServer() {
   await connectDB();
@@ -16,7 +16,6 @@ async function startServer() {
     await seedDatabaseIfEmpty();
   }
 
-  const app = createApp();
   const httpServer = http.createServer(app);
 
   const corsOrigin = (process.env.CLIENT_URL || 'http://localhost:5173')
@@ -45,4 +44,4 @@ if (!process.env.VERCEL && process.env.NODE_ENV !== 'test') {
   });
 }
 
-export default serverlessHandler;
+export default app;

@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
 import mongoose from 'mongoose';
+import { connectDB } from './config/db.js';
 import { generalLimiter } from './middleware/rateLimiters.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 
@@ -63,13 +64,36 @@ export function createApp() {
 
   app.use('/api', generalLimiter);
 
-  app.get('/api/health', (req, res) => {
+  app.get('/api/health', async (req, res) => {
+    if (process.env.VERCEL && process.env.MONGO_URI && mongoose.connection.readyState !== 1) {
+      try {
+        await connectDB();
+      } catch {
+        // Report dbConnected: false without crashing health check
+      }
+    }
     res.json({
       status: 'ok',
       service: 'BloodConnect API',
       dbConnected: mongoose.connection.readyState === 1,
       timestamp: new Date().toISOString()
     });
+  });
+
+  // Ensure MongoDB connection in serverless environments before DB-backed routes
+  app.use('/api', async (req, res, next) => {
+    if (!process.env.VERCEL || req.path === '/health') {
+      return next();
+    }
+    try {
+      await connectDB();
+      return next();
+    } catch (err) {
+      console.error('[Serverless DB] Connection failed:', err.message);
+      return res.status(503).json({
+        message: 'Database service unavailable. Verify MONGO_URI and network access configuration.'
+      });
+    }
   });
 
   app.use('/api/auth', authRoutes);
