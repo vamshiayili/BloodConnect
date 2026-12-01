@@ -62,6 +62,8 @@ export function createApp() {
     });
   });
 
+  app.get('/favicon.ico', (req, res) => res.status(204).end());
+
   app.use('/api', generalLimiter);
 
   app.get('/api/health', async (req, res) => {
@@ -111,3 +113,5 @@ export function createApp() {
 
   return app;
 }
+
+export default createApp();
