@@ -127,6 +127,12 @@ export default function LandingPage() {
                 Search Donors ({quickGroup})
               </Link>
             </div>
+            <Link
+              to="/live-intel"
+              className="block w-full py-2 px-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold text-center hover:bg-emerald-100 transition"
+            >
+              Open Live Python Shortage &amp; Smart Match Monitor &rarr;
+            </Link>
           </div>
         </div>
       </section>

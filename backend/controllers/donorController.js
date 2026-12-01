@@ -4,6 +4,7 @@ import DonationRecord from '../models/DonationRecord.js';
 import { BLOOD_GROUPS, BLOOD_COMPONENTS, COMPATIBLE_DONOR_GROUPS } from '../config/constants.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { approximateCoordinates, haversineDistanceKm, parseCoordinates } from '../utils/geo.js';
+import { notifyPythonEvent } from '../services/pythonIntelService.js';
 
 function formatPublicDonor(profile, originCoords = null) {
   const userObj = profile.user || {};
@@ -232,6 +233,14 @@ export const updateDonorAvailability = asyncHandler(async (req, res) => {
   profile.isAvailable = parsed.data.isAvailable;
   profile.willingnessAcknowledged = ack;
   await profile.save();
+
+  notifyPythonEvent({
+    eventType: 'donor:availability_updated',
+    summary: `Voluntary ${profile.bloodGroup} donor in ${profile.city || 'region'} is now ${profile.isAvailable ? 'available' : 'paused'}`,
+    bloodGroup: profile.bloodGroup,
+    city: profile.city,
+    data: { isAvailable: profile.isAvailable }
+  });
 
   res.json({
     message: profile.isAvailable

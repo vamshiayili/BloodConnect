@@ -10,6 +10,7 @@ import { haversineDistanceKm, parseCoordinates } from '../utils/geo.js';
 import { storeVerificationFile } from '../services/cloudinaryService.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { emitToBloodBank } from '../sockets/index.js';
+import { notifyPythonEvent } from '../services/pythonIntelService.js';
 
 async function getBankForUser(userId) {
   return BloodBank.findOne({
@@ -360,6 +361,14 @@ export const updateInventory = asyncHandler(async (req, res) => {
     bloodBankId: bank._id,
     lastInventoryUpdatedAt: now,
     updatedRecords
+  });
+
+  notifyPythonEvent({
+    eventType: 'inventory:updated',
+    summary: `${bank.name} (${bank.city}) updated ${updatedRecords.length} blood inventory item(s)`,
+    bloodGroup: items[0]?.bloodGroup || null,
+    city: bank.city,
+    data: { bloodBankId: bank._id, updatedCount: updatedRecords.length }
   });
 
   res.json({

@@ -8,6 +8,14 @@ node_modules/
 .env.*.local
 backend/.env
 frontend/.env
+python-service/.env
+
+# Python
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+python-service/.venv/
+.venv/
 
 # Build outputs
 dist/

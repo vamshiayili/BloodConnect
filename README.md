@@ -13,8 +13,9 @@ BloodConnect is a full-stack emergency blood donor and verified blood bank coord
 
 - **Frontend:** React 18, Vite, React Router v6, Tailwind CSS, Axios, Lucide React, Socket.IO Client, Leaflet + OpenStreetMap (`react-leaflet`)
 - **Backend:** Node.js, Express.js, Socket.IO, JWT (`jsonwebtoken`), `bcryptjs`, Zod validation, Helmet, CORS, `express-rate-limit`, Multer, Cloudinary (optional), Nodemailer (optional)
-- **Database:** MongoDB + Mongoose ODM (with `2dsphere` geospatial indexes)
-- **Testing:** Vitest, Supertest, `mongodb-memory-server`, React Testing Library
+- **Python Real-Time Intelligence Service:** Python 3, FastAPI, Uvicorn, Motor (async MongoDB), Pydantic, WebSockets (`/ws/live-intel`)
+- **Database:** MongoDB + Mongoose ODM + Motor (supports persistent local MongoDB / MongoDB Atlas URI, or `USE_IN_MEMORY_DB=true` for offline demos)
+- **Testing:** Vitest, Supertest, `mongodb-memory-server`, React Testing Library, Pytest
 
 ---
 
@@ -96,6 +97,17 @@ npm run dev
 ```
 Open `http://localhost:5173`.
 
+### 3. Start Python FastAPI Real-Time Intelligence Service
+```bash
+cd python-service
+python -m venv .venv
+# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+# Set MONGO_URI to your persistent MongoDB / Atlas connection string
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
 ---
 
 ## Running Tests
@@ -104,6 +116,12 @@ Open `http://localhost:5173`.
 ```bash
 cd backend
 npm test
+```
+
+### Python FastAPI & Analytics Tests
+```bash
+cd python-service
+.venv\Scripts\python.exe -m pytest -v
 ```
 
 ### Frontend Tests & Production Build

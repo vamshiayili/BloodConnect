@@ -15,6 +15,7 @@ import { asyncHandler } from '../middleware/errorHandler.js';
 import { haversineDistanceKm } from '../utils/geo.js';
 import { dispatchNotification } from '../services/notificationService.js';
 import { emitToBloodBank, emitToRequest, emitToRole, emitToUser } from '../sockets/index.js';
+import { notifyPythonEvent } from '../services/pythonIntelService.js';
 
 export const createRequestSchema = z.object({
   bloodGroup: z.enum(BLOOD_GROUPS),
@@ -214,6 +215,15 @@ export const createEmergencyRequest = asyncHandler(async (req, res) => {
     component: data.component,
     unitsAvailable: { $gt: 0 }
   }).populate('bloodBank', 'name city phone');
+
+  notifyPythonEvent({
+    eventType: 'request:created',
+    summary: `Emergency ${data.bloodGroup} (${data.unitsRequired} unit(s)) requested at ${data.hospitalName}, ${data.city}`,
+    bloodGroup: data.bloodGroup,
+    city: data.city,
+    urgency: data.urgency,
+    data: { requestId: requestDoc._id, component: data.component, status: requestDoc.status }
+  });
 
   res.status(201).json({
     message: 'Emergency request submitted and search initiated.',
@@ -429,6 +439,15 @@ export const respondAsDonor = asyncHandler(async (req, res) => {
     status: requestDoc.status
   });
 
+  notifyPythonEvent({
+    eventType: 'request:donor_responded',
+    summary: `Donor ${parsed.data.response} for ${requestDoc.bloodGroup} request at ${requestDoc.hospitalName}`,
+    bloodGroup: requestDoc.bloodGroup,
+    city: requestDoc.city,
+    urgency: requestDoc.urgency,
+    data: { requestId: requestDoc._id, response: parsed.data.response, status: requestDoc.status }
+  });
+
   res.json({
     message:
       parsed.data.response === 'accepted'
@@ -527,6 +546,15 @@ export const confirmAsBloodBank = asyncHandler(async (req, res) => {
     status: requestDoc.status
   });
 
+  notifyPythonEvent({
+    eventType: 'request:bank_confirmed',
+    summary: `${bank.name} marked ${parsed.data.status} for ${requestDoc.bloodGroup} (${requestDoc.city})`,
+    bloodGroup: requestDoc.bloodGroup,
+    city: requestDoc.city,
+    urgency: requestDoc.urgency,
+    data: { requestId: requestDoc._id, status: requestDoc.status, bankName: bank.name }
+  });
+
   res.json({
     message:
       parsed.data.status === 'confirmed'
@@ -597,6 +625,15 @@ export const updateRequestStatus = asyncHandler(async (req, res) => {
     status: requestDoc.status
   });
 
+  notifyPythonEvent({
+    eventType: 'request:status_updated',
+    summary: `Request ${requestDoc.bloodGroup} at ${requestDoc.hospitalName} moved to ${requestDoc.status}`,
+    bloodGroup: requestDoc.bloodGroup,
+    city: requestDoc.city,
+    urgency: requestDoc.urgency,
+    data: { requestId: requestDoc._id, status: requestDoc.status }
+  });
+
   res.json({
     message: `Request status updated to ${requestDoc.status}.`,
     request: requestDoc
@@ -633,6 +670,15 @@ export const cancelEmergencyRequest = asyncHandler(async (req, res) => {
   emitToRequest(requestDoc._id, 'request:updated', {
     requestId: requestDoc._id,
     status: 'Cancelled'
+  });
+
+  notifyPythonEvent({
+    eventType: 'request:cancelled',
+    summary: `Emergency ${requestDoc.bloodGroup} request at ${requestDoc.hospitalName} cancelled`,
+    bloodGroup: requestDoc.bloodGroup,
+    city: requestDoc.city,
+    urgency: requestDoc.urgency,
+    data: { requestId: requestDoc._id, status: 'Cancelled' }
   });
 
   res.json({

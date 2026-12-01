@@ -54,6 +54,9 @@ export default function Navbar() {
             <NavLink to="/find-donors" className={navLinkClass}>
               {t('navFindDonors')}
             </NavLink>
+            <NavLink to="/live-intel" className={navLinkClass}>
+              {t('navLiveIntel')}
+            </NavLink>
             <NavLink to="/how-it-works" className={navLinkClass}>
               {t('navHowItWorks')}
             </NavLink>
@@ -161,6 +164,9 @@ export default function Navbar() {
           </Link>
           <Link to="/find-donors" onClick={() => setMobileOpen(false)} className="block py-2 text-sm font-medium text-slate-700">
             {t('navFindDonors')}
+          </Link>
+          <Link to="/live-intel" onClick={() => setMobileOpen(false)} className="block py-2 text-sm font-medium text-slate-700">
+            {t('navLiveIntel')}
           </Link>
           <Link to="/how-it-works" onClick={() => setMobileOpen(false)} className="block py-2 text-sm font-medium text-slate-700">
             {t('navHowItWorks')}

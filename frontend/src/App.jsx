@@ -25,6 +25,7 @@ import NotificationsPage from './pages/NotificationsPage';
 import ContactPage from './pages/ContactPage';
 import PrivacyPolicyPage from './pages/PrivacyPolicyPage';
 import TermsPage from './pages/TermsPage';
+import LiveIntelPage from './pages/LiveIntelPage';
 
 export default function App() {
   return (
@@ -41,6 +42,7 @@ export default function App() {
                 <Route path="/login" element={<LoginPage />} />
                 <Route path="/find-donors" element={<FindDonorsPage />} />
                 <Route path="/find-blood-banks" element={<FindBloodBanksPage />} />
+                <Route path="/live-intel" element={<LiveIntelPage />} />
                 <Route path="/contact" element={<ContactPage />} />
                 <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
                 <Route path="/terms" element={<TermsPage />} />
