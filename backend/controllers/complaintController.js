@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { z } from 'zod';
 import Complaint from '../models/Complaint.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
@@ -6,7 +7,7 @@ import { recordAuditLog } from '../services/auditService.js';
 export const createComplaint = asyncHandler(async (req, res) => {
   const schema = z.object({
     targetType: z.enum(['user', 'blood_bank', 'hospital', 'emergency_request', 'platform']).default('platform'),
-    targetId: z.string().optional(),
+    targetId: z.string().trim().optional(),
     category: z.enum([
       'suspicious_request',
       'commercial_solicitation',
@@ -22,6 +23,10 @@ export const createComplaint = asyncHandler(async (req, res) => {
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid report payload' });
+  }
+
+  if (parsed.data.targetId && !mongoose.Types.ObjectId.isValid(parsed.data.targetId)) {
+    return res.status(400).json({ message: 'Invalid targetId format.' });
   }
 
   const complaint = await Complaint.create({
@@ -51,11 +56,16 @@ export const getComplaints = asyncHandler(async (req, res) => {
 });
 
 export const updateComplaintStatus = asyncHandler(async (req, res) => {
-  const { status, adminNotes } = req.body;
-  if (!['open', 'investigating', 'resolved', 'dismissed'].includes(status)) {
-    return res.status(400).json({ message: 'Invalid complaint status.' });
+  const schema = z.object({
+    status: z.enum(['open', 'investigating', 'resolved', 'dismissed']),
+    adminNotes: z.string().trim().max(500).optional()
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid complaint status payload.' });
   }
 
+  const { status, adminNotes } = parsed.data;
   const complaint = await Complaint.findById(req.params.id);
   if (!complaint) {
     return res.status(404).json({ message: 'Complaint not found.' });

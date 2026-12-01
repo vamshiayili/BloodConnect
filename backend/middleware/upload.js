@@ -17,11 +17,15 @@ export const uploadDocumentMiddleware = multer({
   },
   fileFilter: (req, file, cb) => {
     if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
-      return cb(new Error('Only PDF, JPG, PNG, and WEBP files are allowed.'));
+      const err = new Error('Only PDF, JPG, PNG, and WEBP files are allowed.');
+      err.statusCode = 400;
+      return cb(err);
     }
     const ext = path.extname(file.originalname || '').toLowerCase();
     if (!['.pdf', '.jpg', '.jpeg', '.png', '.webp'].includes(ext)) {
-      return cb(new Error('Unsupported file extension.'));
+      const err = new Error('Unsupported file extension.');
+      err.statusCode = 400;
+      return cb(err);
     }
     cb(null, true);
   }

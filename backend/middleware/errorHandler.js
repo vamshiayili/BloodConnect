@@ -9,6 +9,14 @@ export function notFound(req, res, next) {
 }
 
 export function errorHandler(err, req, res, next) {
+  if (err.name === 'MulterError') {
+    const message =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? 'Uploaded file exceeds the 5MB maximum size limit.'
+        : err.message || 'File upload error.';
+    return res.status(400).json({ message });
+  }
+
   const statusCode = err.statusCode || (err.name === 'ValidationError' ? 400 : 500);
 
   if (err.code === 11000) {

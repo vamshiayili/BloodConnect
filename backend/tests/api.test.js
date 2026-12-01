@@ -9,15 +9,43 @@ import { createApp } from '../app.js';
 import { initSocket } from '../sockets/index.js';
 import User from '../models/User.js';
 import AuditLog from '../models/AuditLog.js';
+import { setOtpDeliveryOverridesForTests } from '../services/otpDeliveryService.js';
 
 let mongod;
 let app;
 let httpServer;
 let serverUrl;
+const capturedOtps = { email: {}, phone: {} };
+
+async function verifyEmailAndPhoneForTest(email, phone) {
+  await request(app).post('/api/auth/otp/send').send({ channel: 'email', target: email });
+  await request(app).post('/api/auth/otp/send').send({ channel: 'phone', target: phone });
+
+  const emailOtp = capturedOtps.email[email.toLowerCase()];
+  const normalizedPhone = phone.startsWith('+') ? phone : `+91${phone}`;
+  const phoneOtp = capturedOtps.phone[normalizedPhone];
+
+  const [ev, pv] = await Promise.all([
+    request(app).post('/api/auth/otp/verify').send({ channel: 'email', target: email, otp: emailOtp }),
+    request(app).post('/api/auth/otp/verify').send({ channel: 'phone', target: phone, otp: phoneOtp })
+  ]);
+  return {
+    emailVerificationToken: ev.body.verificationToken,
+    phoneVerificationToken: pv.body.verificationToken
+  };
+}
 
 beforeAll(async () => {
   process.env.NODE_ENV = 'test';
   process.env.JWT_SECRET = 'test_jwt_secret_for_bloodconnect_vitest_suite';
+  setOtpDeliveryOverridesForTests({
+    sendEmailOtp: async ({ toEmail, otp }) => {
+      capturedOtps.email[toEmail] = otp;
+    },
+    sendSmsOtp: async ({ toPhone, otp }) => {
+      capturedOtps.phone[toPhone] = otp;
+    }
+  });
   mongod = await MongoMemoryServer.create();
   await mongoose.connect(mongod.getUri());
 
@@ -30,6 +58,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  setOtpDeliveryOverridesForTests(null);
   if (httpServer) {
     await new Promise((resolve) => httpServer.close(resolve));
   }
@@ -57,27 +86,23 @@ describe('BloodConnect End-to-End API & Socket.IO Suite', () => {
     });
     expect(adminAttempt.status).toBe(400);
 
+    const patientProofs = await verifyEmailAndPhoneForTest('patient@test.local', '9999999901');
     const pRes = await request(app).post('/api/auth/register').send({
       name: 'Patient Family',
       email: 'patient@test.local',
       phone: '9999999901',
       password: 'Password123!',
-      role: 'patient'
+      role: 'patient',
+      ...patientProofs
     });
     expect(pRes.status).toBe(201);
     expect(pRes.body.user.password).toBeUndefined();
+    expect(pRes.body.user.isVerified).toBe(true);
+    expect(pRes.body.user.emailVerified).toBe(true);
+    expect(pRes.body.user.phoneVerified).toBe(true);
     patientToken = pRes.body.token;
 
-    // Verify OTP flow works
-    const otpCode = pRes.body.otpVerification.simulatedOtpPreview;
-    expect(otpCode).toHaveLength(6);
-    const otpVerify = await request(app)
-      .post('/api/auth/verify-otp')
-      .set('Authorization', `Bearer ${patientToken}`)
-      .send({ otp: otpCode });
-    expect(otpVerify.status).toBe(200);
-    expect(otpVerify.body.user.isVerified).toBe(true);
-
+    const donorProofs = await verifyEmailAndPhoneForTest('donor@test.local', '9999999902');
     const dRes = await request(app).post('/api/auth/register').send({
       name: 'Voluntary Donor',
       email: 'donor@test.local',
@@ -89,27 +114,32 @@ describe('BloodConnect End-to-End API & Socket.IO Suite', () => {
       addressArea: 'Banjara Hills Zone',
       lat: 17.4156,
       lng: 78.4482,
-      consentToLocationSearch: true
+      consentToLocationSearch: true,
+      ...donorProofs
     });
     expect(dRes.status).toBe(201);
     donorToken = dRes.body.token;
 
+    const bankProofs = await verifyEmailAndPhoneForTest('bank@test.local', '9999999903');
     const bRes = await request(app).post('/api/auth/register').send({
       name: 'City Blood Bank',
       email: 'bank@test.local',
       phone: '9999999903',
       password: 'Password123!',
-      role: 'blood_bank'
+      role: 'blood_bank',
+      ...bankProofs
     });
     expect(bRes.status).toBe(201);
     bankToken = bRes.body.token;
 
+    const hospProofs = await verifyEmailAndPhoneForTest('hosp@test.local', '9999999904');
     const hRes = await request(app).post('/api/auth/register').send({
       name: 'City Hospital',
       email: 'hosp@test.local',
       phone: '9999999904',
       password: 'Password123!',
-      role: 'hospital'
+      role: 'hospital',
+      ...hospProofs
     });
     expect(hRes.status).toBe(201);
     hospitalToken = hRes.body.token;
@@ -233,7 +263,7 @@ describe('BloodConnect End-to-End API & Socket.IO Suite', () => {
     expect(okInv.status).toBe(200);
 
     const nearbyBanks = await request(app).get(
-      '/api/blood-banks/nearby?lat=17.41&lng=78.44&radiusKm=15&bloodGroup=O+'
+      '/api/blood-banks/nearby?lat=17.41&lng=78.44&radiusKm=15&bloodGroup=O%2B'
     );
     expect(nearbyBanks.status).toBe(200);
     expect(nearbyBanks.body.bloodBanks.length).toBe(1);
@@ -281,6 +311,19 @@ describe('BloodConnect End-to-End API & Socket.IO Suite', () => {
     expect(createReq.body.matchSummary.verifiedBloodBanksAlerted).toBe(1);
     expect(createReq.body.matchSummary.voluntaryDonorsNotified).toBe(1);
     emergencyRequestId = createReq.body.request._id;
+
+    // Patient cannot force 'Blood Bank Confirmed' or jump straight to 'Completed'
+    const illegalBankConfirm = await request(app)
+      .put(`/api/requests/${emergencyRequestId}/status`)
+      .set('Authorization', `Bearer ${patientToken}`)
+      .send({ status: 'Blood Bank Confirmed' });
+    expect(illegalBankConfirm.status).toBe(403);
+
+    const illegalJump = await request(app)
+      .put(`/api/requests/${emergencyRequestId}/status`)
+      .set('Authorization', `Bearer ${patientToken}`)
+      .send({ status: 'Completed' });
+    expect(illegalJump.status).toBe(400);
 
     // Donor responds without disclaimer -> rejected 400
     const noDisclaimer = await request(app)

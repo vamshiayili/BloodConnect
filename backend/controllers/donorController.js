@@ -11,8 +11,8 @@ function formatPublicDonor(profile, originCoords = null) {
   const showApprox = profile.privacySettings?.showApproximateLocation !== false;
   const approxCoords = showApprox ? approximateCoordinates(profile.location?.coordinates) : null;
   const distanceKm =
-    originCoords && profile.location?.coordinates
-      ? haversineDistanceKm(originCoords, profile.location.coordinates)
+    originCoords && approxCoords
+      ? haversineDistanceKm(originCoords, approxCoords)
       : null;
 
   return {

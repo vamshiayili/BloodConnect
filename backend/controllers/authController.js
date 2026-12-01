@@ -3,11 +3,45 @@ import User from '../models/User.js';
 import DonorProfile from '../models/DonorProfile.js';
 import BloodBank from '../models/BloodBank.js';
 import Hospital from '../models/Hospital.js';
+import OtpChallenge from '../models/OtpChallenge.js';
 import { BLOOD_GROUPS } from '../config/constants.js';
 import { signToken } from '../utils/jwt.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
-import { generateOtpCode, hashOtp } from '../services/otpService.js';
-import { dispatchNotification } from '../services/notificationService.js';
+import {
+  OTP_EXPIRY_MINUTES,
+  OTP_MAX_ATTEMPTS,
+  OTP_RESEND_COOLDOWN_SECONDS,
+  VERIFIED_TOKEN_TTL_MINUTES,
+  generateOtpCode,
+  generateVerificationProofToken,
+  hashOtp,
+  hashVerificationProofToken,
+  normalizeEmail,
+  normalizePhone,
+  verifyOtpHash
+} from '../services/otpService.js';
+import {
+  OtpDeliveryError,
+  isEmailOtpConfigured,
+  isSmsOtpConfigured,
+  sendEmailOtp,
+  sendSmsOtp
+} from '../services/otpDeliveryService.js';
+
+export const sendOtpSchema = z.object({
+  channel: z.enum(['email', 'phone']),
+  target: z.string().trim().min(3, 'Valid email or phone number is required').max(120)
+});
+
+export const verifyPreRegOtpSchema = z.object({
+  channel: z.enum(['email', 'phone']),
+  target: z.string().trim().min(3, 'Valid email or phone number is required').max(120),
+  otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be a 6-digit numeric code')
+});
+
+export const verifyAccountOtpSchema = z.object({
+  otp: z.string().trim().regex(/^\d{6}$/, 'OTP must be a 6-digit numeric code')
+});
 
 export const registerSchema = z.object({
   name: z.string().trim().min(2, 'Name must be at least 2 characters').max(100),
@@ -16,6 +50,8 @@ export const registerSchema = z.object({
   password: z.string().min(8, 'Password must be at least 8 characters').max(128),
   role: z.enum(['patient', 'donor', 'blood_bank', 'hospital']).default('patient'),
   languagePreference: z.enum(['en', 'te']).optional().default('en'),
+  emailVerificationToken: z.string().trim().min(16, 'Email OTP verification is required'),
+  phoneVerificationToken: z.string().trim().min(16, 'Mobile OTP verification is required'),
   // Optional donor fields during registration
   bloodGroup: z.enum(BLOOD_GROUPS).optional(),
   city: z.string().trim().max(80).optional(),
@@ -48,35 +84,272 @@ async function loadRoleProfile(user) {
   return null;
 }
 
-function setAuthCookie(res, token) {
-  res.cookie('bc_token', token, {
+function getCookieOptions() {
+  const isProd = process.env.NODE_ENV === 'production';
+  return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
     maxAge: 7 * 24 * 60 * 60 * 1000
-  });
+  };
 }
+
+function setAuthCookie(res, token) {
+  res.cookie('bc_token', token, getCookieOptions());
+}
+
+function parseTargetByChannel(channel, rawTarget) {
+  if (channel === 'email') {
+    const emailCheck = z.string().trim().email().safeParse(rawTarget);
+    if (!emailCheck.success) return null;
+    return normalizeEmail(emailCheck.data);
+  }
+  const normalized = normalizePhone(rawTarget);
+  return normalized || null;
+}
+
+export const sendRegistrationOtp = asyncHandler(async (req, res) => {
+  const { channel, target } = req.validatedBody;
+  const normalizedTarget = parseTargetByChannel(channel, target);
+  if (!normalizedTarget) {
+    return res.status(400).json({
+      message:
+        channel === 'email'
+          ? 'Please enter a valid email address.'
+          : 'Please enter a valid mobile number (e.g. 10 digits or +country code).'
+    });
+  }
+
+  // Verify real provider configuration upfront; never pretend OTP was sent
+  if (channel === 'email' && !isEmailOtpConfigured()) {
+    return res.status(503).json({
+      message: 'Email OTP service is not configured. Please configure SMTP settings on the server.'
+    });
+  }
+  if (channel === 'phone' && !isSmsOtpConfigured()) {
+    return res.status(503).json({
+      message: 'Mobile SMS OTP provider (Twilio) is not configured on the server.'
+    });
+  }
+
+  const now = new Date();
+  const latestChallenge = await OtpChallenge.findOne({
+    channel,
+    target: normalizedTarget,
+    invalidated: false,
+    consumedAt: null
+  }).sort({ createdAt: -1 });
+
+  if (latestChallenge && latestChallenge.resendAvailableAt > now) {
+    const retryAfterSeconds = Math.ceil(
+      (latestChallenge.resendAvailableAt.getTime() - now.getTime()) / 1000
+    );
+    return res.status(429).json({
+      message: `Please wait ${retryAfterSeconds}s before requesting a new OTP.`,
+      retryAfterSeconds
+    });
+  }
+
+  // Prevent email/phone enumeration: do not disclose whether the contact is already registered
+  const existingUser = await User.findOne(
+    channel === 'email' ? { email: normalizedTarget } : { phone: normalizedTarget }
+  ).select('_id');
+
+  const genericResponse = {
+    message: `If this ${channel === 'email' ? 'email address' : 'mobile number'} is eligible, a 6-digit verification OTP has been sent. It expires in ${OTP_EXPIRY_MINUTES} minutes.`,
+    channel,
+    expiresInSeconds: OTP_EXPIRY_MINUTES * 60,
+    cooldownSeconds: OTP_RESEND_COOLDOWN_SECONDS
+  };
+
+  if (existingUser) {
+    // Still record cooldown marker without exposing registration status or issuing a verifiable OTP
+    await OtpChallenge.updateMany(
+      { channel, target: normalizedTarget, consumedAt: null, invalidated: false },
+      { $set: { invalidated: true } }
+    );
+    await OtpChallenge.create({
+      channel,
+      target: normalizedTarget,
+      otpHash: hashOtp(generateOtpCode(), channel, normalizedTarget),
+      expiresAt: new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000),
+      resendAvailableAt: new Date(now.getTime() + OTP_RESEND_COOLDOWN_SECONDS * 1000),
+      invalidated: true
+    });
+    return res.json(genericResponse);
+  }
+
+  // Invalidate any previous unconsumed OTPs for this channel + target
+  await OtpChallenge.updateMany(
+    { channel, target: normalizedTarget, consumedAt: null, invalidated: false },
+    { $set: { invalidated: true } }
+  );
+
+  const otp = generateOtpCode();
+  const challenge = await OtpChallenge.create({
+    channel,
+    target: normalizedTarget,
+    otpHash: hashOtp(otp, channel, normalizedTarget),
+    expiresAt: new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000),
+    resendAvailableAt: new Date(now.getTime() + OTP_RESEND_COOLDOWN_SECONDS * 1000),
+    attempts: 0,
+    maxAttempts: OTP_MAX_ATTEMPTS
+  });
+
+  try {
+    if (channel === 'email') {
+      await sendEmailOtp({
+        toEmail: normalizedTarget,
+        otp,
+        expiryMinutes: OTP_EXPIRY_MINUTES
+      });
+    } else {
+      await sendSmsOtp({
+        toPhone: normalizedTarget,
+        otp,
+        expiryMinutes: OTP_EXPIRY_MINUTES
+      });
+    }
+  } catch (err) {
+    // Roll back challenge if delivery failed so the user can retry immediately
+    challenge.invalidated = true;
+    await challenge.save();
+    if (err instanceof OtpDeliveryError) {
+      return res.status(err.statusCode).json({ message: err.message });
+    }
+    throw err;
+  }
+
+  return res.json(genericResponse);
+});
+
+export const verifyRegistrationOtp = asyncHandler(async (req, res) => {
+  const { channel, target, otp } = req.validatedBody;
+  const normalizedTarget = parseTargetByChannel(channel, target);
+  if (!normalizedTarget) {
+    return res.status(400).json({ message: 'Invalid verification target.' });
+  }
+
+  const challenge = await OtpChallenge.findOne({
+    channel,
+    target: normalizedTarget,
+    invalidated: false,
+    consumedAt: null
+  }).sort({ createdAt: -1 });
+
+  if (!challenge) {
+    return res.status(400).json({ message: 'Invalid or expired OTP. Please request a new code.' });
+  }
+
+  const now = new Date();
+  if (challenge.expiresAt < now) {
+    challenge.invalidated = true;
+    await challenge.save();
+    return res.status(400).json({ message: 'OTP has expired. Please request a new OTP.' });
+  }
+
+  if (challenge.attempts >= challenge.maxAttempts) {
+    challenge.invalidated = true;
+    await challenge.save();
+    return res.status(429).json({
+      message: 'Maximum OTP verification attempts exceeded. Please request a new OTP.'
+    });
+  }
+
+  const isValid = verifyOtpHash(otp, challenge.otpHash, channel, normalizedTarget);
+  if (!isValid) {
+    challenge.attempts += 1;
+    if (challenge.attempts >= challenge.maxAttempts) {
+      challenge.invalidated = true;
+    }
+    await challenge.save();
+
+    if (challenge.attempts >= challenge.maxAttempts) {
+      return res.status(429).json({
+        message: 'Maximum OTP verification attempts exceeded. Please request a new OTP.'
+      });
+    }
+
+    return res.status(400).json({
+      message: 'Invalid OTP code.',
+      remainingAttempts: Math.max(0, challenge.maxAttempts - challenge.attempts)
+    });
+  }
+
+  const verificationToken = generateVerificationProofToken();
+  challenge.consumedAt = now;
+  challenge.verifiedTokenHash = hashVerificationProofToken(verificationToken);
+  challenge.verifiedExpiresAt = new Date(
+    now.getTime() + VERIFIED_TOKEN_TTL_MINUTES * 60 * 1000
+  );
+  await challenge.save();
+
+  return res.json({
+    message: `${channel === 'email' ? 'Email' : 'Mobile number'} verified successfully.`,
+    channel,
+    verified: true,
+    verificationToken
+  });
+});
 
 export const register = asyncHandler(async (req, res) => {
   const data = req.validatedBody;
-  const existing = await User.findOne({ email: data.email.toLowerCase() });
-  if (existing) {
-    return res.status(409).json({ message: 'An account with this email already exists.' });
+  const normalizedEmail = normalizeEmail(data.email);
+  const normalizedPhone = normalizePhone(data.phone);
+  if (!normalizedPhone) {
+    return res.status(400).json({ message: 'Please provide a valid mobile number.' });
   }
 
-  const otp = generateOtpCode();
-  const expiryMinutes = Number(process.env.OTP_EXPIRY_MINUTES || 10);
+  const now = new Date();
+  const [emailProof, phoneProof] = await Promise.all([
+    OtpChallenge.findOne({
+      channel: 'email',
+      target: normalizedEmail,
+      verifiedTokenHash: hashVerificationProofToken(data.emailVerificationToken),
+      consumedAt: { $ne: null },
+      verifiedExpiresAt: { $gt: now }
+    }),
+    OtpChallenge.findOne({
+      channel: 'phone',
+      target: normalizedPhone,
+      verifiedTokenHash: hashVerificationProofToken(data.phoneVerificationToken),
+      consumedAt: { $ne: null },
+      verifiedExpiresAt: { $gt: now }
+    })
+  ]);
+
+  if (!emailProof || !phoneProof) {
+    return res.status(400).json({
+      message: 'Both Email OTP and Mobile OTP verification are required before registering.'
+    });
+  }
+
+  // Prevent email/phone enumeration with a uniform conflict response
+  const existing = await User.findOne({
+    $or: [{ email: normalizedEmail }, { phone: normalizedPhone }]
+  }).select('_id');
+  if (existing) {
+    return res.status(409).json({
+      message: 'Registration could not be completed with the provided details. Please sign in or use different contact details.'
+    });
+  }
+
+  // Consume verification proof tokens immediately so they cannot be reused
+  await OtpChallenge.updateMany(
+    { _id: { $in: [emailProof._id, phoneProof._id] } },
+    { $set: { verifiedTokenHash: null, verifiedExpiresAt: now } }
+  );
 
   const user = await User.create({
     name: data.name,
-    email: data.email.toLowerCase(),
-    phone: data.phone,
+    email: normalizedEmail,
+    phone: normalizedPhone,
     password: data.password,
     role: data.role,
     languagePreference: data.languagePreference || 'en',
-    isVerified: false,
-    otpCodeHash: hashOtp(otp),
-    otpExpiresAt: new Date(Date.now() + expiryMinutes * 60 * 1000)
+    isVerified: true,
+    emailVerified: true,
+    phoneVerified: true
   });
 
   let profile = null;
@@ -102,43 +375,20 @@ export const register = asyncHandler(async (req, res) => {
     });
   }
 
-  await dispatchNotification({
-    recipientId: user._id,
-    type: 'system_alert',
-    title: 'Verify Your BloodConnect Account',
-    message: `Welcome to BloodConnect! Use your 6-digit OTP to verify your account within ${expiryMinutes} minutes.`,
-    sendEmail: true,
-    sendSms: true
-  });
-
   const token = signToken(user);
   setAuthCookie(res, token);
 
-  const otpGatewayConfigured = Boolean(
-    process.env.SMS_PROVIDER_API_KEY || (process.env.SMTP_HOST && process.env.SMTP_USER)
-  );
-
   res.status(201).json({
-    message: 'Registration successful. Please verify your OTP.',
+    message: 'Registration successful.',
     token,
     user: user.toSafeJSON(),
-    profile,
-    otpVerification: {
-      required: true,
-      isSimulated: !otpGatewayConfigured,
-      ...(process.env.NODE_ENV !== 'production' && !otpGatewayConfigured
-        ? {
-            simulatedOtpPreview: otp,
-            note: 'Simulated OTP shown only in non-production when external SMS/SMTP provider is not configured.'
-          }
-        : {})
-    }
+    profile
   });
 });
 
 export const login = asyncHandler(async (req, res) => {
   const { email, password } = req.validatedBody;
-  const user = await User.findOne({ email: email.toLowerCase() }).select('+password');
+  const user = await User.findOne({ email: normalizeEmail(email) }).select('+password');
   if (!user) {
     return res.status(401).json({ message: 'Invalid email or password.' });
   }
@@ -170,7 +420,8 @@ export const login = asyncHandler(async (req, res) => {
 });
 
 export const logout = asyncHandler(async (req, res) => {
-  res.clearCookie('bc_token');
+  const { maxAge: _unused, ...clearOpts } = getCookieOptions();
+  res.clearCookie('bc_token', clearOpts);
   res.json({ message: 'Logged out successfully' });
 });
 
@@ -195,7 +446,23 @@ export const updateMe = asyncHandler(async (req, res) => {
 
   const updates = parsed.data;
   if (updates.name) req.user.name = updates.name;
-  if (updates.phone) req.user.phone = updates.phone;
+  if (updates.phone) {
+    const normalizedPhone = normalizePhone(updates.phone);
+    if (!normalizedPhone) {
+      return res.status(400).json({ message: 'Please provide a valid phone number.' });
+    }
+    if (normalizedPhone !== req.user.phone) {
+      const conflict = await User.findOne({
+        phone: normalizedPhone,
+        _id: { $ne: req.user._id }
+      }).select('_id');
+      if (conflict) {
+        return res.status(409).json({ message: 'Unable to update phone number.' });
+      }
+      req.user.phone = normalizedPhone;
+      req.user.phoneVerified = false;
+    }
+  }
   if (updates.languagePreference) req.user.languagePreference = updates.languagePreference;
 
   await req.user.save();
@@ -206,11 +473,7 @@ export const updateMe = asyncHandler(async (req, res) => {
 });
 
 export const verifyOtp = asyncHandler(async (req, res) => {
-  const { otp } = req.body;
-  if (!otp) {
-    return res.status(400).json({ message: 'OTP code is required.' });
-  }
-
+  const { otp } = req.validatedBody;
   const user = await User.findById(req.user._id).select('+otpCodeHash +otpExpiresAt');
   if (!user) {
     return res.status(404).json({ message: 'User not found.' });
@@ -221,11 +484,12 @@ export const verifyOtp = asyncHandler(async (req, res) => {
   if (!user.otpCodeHash || !user.otpExpiresAt || user.otpExpiresAt < new Date()) {
     return res.status(400).json({ message: 'OTP expired. Please request a new OTP.' });
   }
-  if (hashOtp(otp.trim()) !== user.otpCodeHash) {
+  if (!verifyOtpHash(otp, user.otpCodeHash, 'email', user.email)) {
     return res.status(400).json({ message: 'Invalid OTP code.' });
   }
 
   user.isVerified = true;
+  user.emailVerified = true;
   user.otpCodeHash = undefined;
   user.otpExpiresAt = undefined;
   await user.save();
@@ -237,23 +501,31 @@ export const verifyOtp = asyncHandler(async (req, res) => {
 });
 
 export const resendOtp = asyncHandler(async (req, res) => {
-  const otp = generateOtpCode();
-  const expiryMinutes = Number(process.env.OTP_EXPIRY_MINUTES || 10);
-
   const user = await User.findById(req.user._id).select('+otpCodeHash +otpExpiresAt');
-  user.otpCodeHash = hashOtp(otp);
-  user.otpExpiresAt = new Date(Date.now() + expiryMinutes * 60 * 1000);
+  if (!user) {
+    return res.status(404).json({ message: 'User not found.' });
+  }
+  if (user.isVerified) {
+    return res.json({ message: 'Account is already verified.' });
+  }
+  if (!isEmailOtpConfigured()) {
+    return res.status(503).json({
+      message: 'Email OTP service is not configured. Configure SMTP settings on the server.'
+    });
+  }
+
+  const otp = generateOtpCode();
+  user.otpCodeHash = hashOtp(otp, 'email', user.email);
+  user.otpExpiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
   await user.save();
 
-  const otpGatewayConfigured = Boolean(
-    process.env.SMS_PROVIDER_API_KEY || (process.env.SMTP_HOST && process.env.SMTP_USER)
-  );
+  await sendEmailOtp({
+    toEmail: user.email,
+    otp,
+    expiryMinutes: OTP_EXPIRY_MINUTES
+  });
 
   res.json({
-    message: 'A new OTP has been generated.',
-    isSimulated: !otpGatewayConfigured,
-    ...(process.env.NODE_ENV !== 'production' && !otpGatewayConfigured
-      ? { simulatedOtpPreview: otp }
-      : {})
+    message: `A new OTP has been sent to your registered email. It expires in ${OTP_EXPIRY_MINUTES} minutes.`
   });
 });

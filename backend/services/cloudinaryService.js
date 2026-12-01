@@ -2,13 +2,36 @@ import { v2 as cloudinary } from 'cloudinary';
 import fs from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
+import { fileURLToPath } from 'url';
 
-function isCloudinaryConfigured() {
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+export const LOCAL_VERIFICATIONS_DIR = path.resolve(__dirname, '..', 'uploads', 'verifications');
+
+export function isCloudinaryConfigured() {
   return Boolean(
     process.env.CLOUDINARY_CLOUD_NAME &&
       process.env.CLOUDINARY_API_KEY &&
       process.env.CLOUDINARY_API_SECRET
   );
+}
+
+export function configureCloudinary() {
+  cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET
+  });
+}
+
+export function getSignedCloudinaryUrl(publicId, resourceType = 'image') {
+  configureCloudinary();
+  return cloudinary.url(publicId, {
+    type: 'authenticated',
+    resource_type: resourceType,
+    sign_url: true,
+    secure: true
+  });
 }
 
 export async function storeVerificationFile(file, entityType) {
@@ -22,11 +45,7 @@ export async function storeVerificationFile(file, entityType) {
   }
 
   if (isCloudinaryConfigured()) {
-    cloudinary.config({
-      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-      api_key: process.env.CLOUDINARY_API_KEY,
-      api_secret: process.env.CLOUDINARY_API_SECRET
-    });
+    configureCloudinary();
 
     const uploadResult = await new Promise((resolve, reject) => {
       const stream = cloudinary.uploader.upload_stream(
@@ -51,12 +70,19 @@ export async function storeVerificationFile(file, entityType) {
     };
   }
 
+  if (process.env.VERCEL === '1') {
+    const err = new Error(
+      'File upload storage requires Cloudinary configuration in serverless production.'
+    );
+    err.statusCode = 503;
+    throw err;
+  }
+
   // Fallback: save to private backend/uploads directory (served ONLY via authenticated admin/owner API)
-  const uploadsDir = path.resolve(process.cwd(), 'uploads', 'verifications');
-  await fs.mkdir(uploadsDir, { recursive: true });
+  await fs.mkdir(LOCAL_VERIFICATIONS_DIR, { recursive: true });
   const ext = path.extname(file.originalname || '').toLowerCase();
   const safeFileName = `${entityType}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
-  const fullPath = path.join(uploadsDir, safeFileName);
+  const fullPath = path.join(LOCAL_VERIFICATIONS_DIR, safeFileName);
   await fs.writeFile(fullPath, file.buffer);
 
   return {

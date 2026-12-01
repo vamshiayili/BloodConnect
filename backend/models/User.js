@@ -22,6 +22,7 @@ const userSchema = new mongoose.Schema(
     phone: {
       type: String,
       required: [true, 'Phone number is required'],
+      unique: true,
       trim: true,
       maxlength: 20
     },
@@ -44,6 +45,14 @@ const userSchema = new mongoose.Schema(
       default: 'en'
     },
     isVerified: {
+      type: Boolean,
+      default: false
+    },
+    emailVerified: {
+      type: Boolean,
+      default: false
+    },
+    phoneVerified: {
       type: Boolean,
       default: false
     },

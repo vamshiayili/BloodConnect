@@ -5,7 +5,12 @@ import EmergencyRequest from '../models/EmergencyRequest.js';
 import Hospital from '../models/Hospital.js';
 
 function getPythonConfig() {
+  const isProdOrServerless =
+    process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
   if (process.env.NODE_ENV === 'test' && !process.env.PYTHON_INTEL_URL) {
+    return null;
+  }
+  if (isProdOrServerless && !process.env.PYTHON_INTEL_URL) {
     return null;
   }
   const baseUrl = (process.env.PYTHON_INTEL_URL || 'http://localhost:8000').replace(/\/+$/, '');

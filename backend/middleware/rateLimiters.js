@@ -18,6 +18,22 @@ export const authLimiter = rateLimit({
   message: { message: 'Too many authentication attempts. Please wait 15 minutes.' }
 });
 
+export const otpSendLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: isTest ? 500 : 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many OTP requests. Please wait 15 minutes before trying again.' }
+});
+
+export const otpVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: isTest ? 500 : 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many OTP verification attempts. Please wait 15 minutes.' }
+});
+
 export const emergencyRequestLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
   max: isTest ? 500 : 25,

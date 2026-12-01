@@ -3,6 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
+import mongoose from 'mongoose';
 import { generalLimiter } from './middleware/rateLimiters.js';
 import { notFound, errorHandler } from './middleware/errorHandler.js';
 
@@ -18,6 +19,7 @@ import verificationFileRoutes from './routes/verificationFileRoutes.js';
 
 export function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
 
   const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
     .split(',')
@@ -35,7 +37,9 @@ export function createApp() {
         if (!origin || allowedOrigins.includes(origin)) {
           return cb(null, true);
         }
-        return cb(new Error('Not allowed by CORS policy'));
+        const corsErr = new Error('Not allowed by CORS policy');
+        corsErr.statusCode = 403;
+        return cb(corsErr);
       },
       credentials: true
     })
@@ -48,12 +52,21 @@ export function createApp() {
     app.use(morgan('dev'));
   }
 
+  app.get('/', (req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'BloodConnect Backend API',
+      health: '/api/health'
+    });
+  });
+
   app.use('/api', generalLimiter);
 
   app.get('/api/health', (req, res) => {
     res.json({
       status: 'ok',
       service: 'BloodConnect API',
+      dbConnected: mongoose.connection.readyState === 1,
       timestamp: new Date().toISOString()
     });
   });

@@ -10,6 +10,7 @@ import AuditLog from '../models/AuditLog.js';
 import { asyncHandler } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/auditService.js';
 import { dispatchNotification } from '../services/notificationService.js';
+import { notifyPythonEvent } from '../services/pythonIntelService.js';
 
 export const getPublicStats = asyncHandler(async (req, res) => {
   const [verifiedBloodBanks, verifiedHospitals, registeredDonors, completedRequests, activeRequests] =
@@ -113,7 +114,16 @@ export const getAdminUsers = asyncHandler(async (req, res) => {
 });
 
 export const toggleUserSuspension = asyncHandler(async (req, res) => {
-  const { isSuspended, reason } = req.body;
+  const schema = z.object({
+    isSuspended: z.boolean(),
+    reason: z.string().trim().max(300).optional()
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'isSuspended boolean is required.' });
+  }
+
+  const { isSuspended, reason } = parsed.data;
   const user = await User.findById(req.params.id);
   if (!user) {
     return res.status(404).json({ message: 'User not found.' });
@@ -122,7 +132,7 @@ export const toggleUserSuspension = asyncHandler(async (req, res) => {
     return res.status(400).json({ message: 'Cannot suspend an administrator account.' });
   }
 
-  user.isSuspended = Boolean(isSuspended);
+  user.isSuspended = isSuspended;
   user.suspensionReason = user.isSuspended ? reason || 'Suspended by administrator' : '';
   await user.save();
 
@@ -133,6 +143,12 @@ export const toggleUserSuspension = asyncHandler(async (req, res) => {
     targetId: user._id,
     details: { email: user.email, reason: user.suspensionReason },
     req
+  });
+
+  notifyPythonEvent({
+    eventType: user.isSuspended ? 'admin:user_suspended' : 'admin:user_reactivated',
+    summary: `Administrator ${user.isSuspended ? 'suspended' : 'reactivated'} ${user.role} account`,
+    data: { userId: user._id, isSuspended: user.isSuspended }
   });
 
   res.json({
@@ -222,6 +238,13 @@ export const reviewVerification = asyncHandler(async (req, res) => {
     req
   });
 
+  notifyPythonEvent({
+    eventType: `admin:${entityType}_${decision}`,
+    summary: `Administrator marked ${entity.name} (${entity.city}) as ${decision}`,
+    city: entity.city,
+    data: { entityType, entityId: entity._id, decision }
+  });
+
   res.json({
     message: `${entity.name} marked as ${decision}.`,
     entity
@@ -247,13 +270,22 @@ export const getAdminRequests = asyncHandler(async (req, res) => {
 });
 
 export const flagAdminRequest = asyncHandler(async (req, res) => {
-  const { suspiciousFlag, suspiciousReason } = req.body;
+  const schema = z.object({
+    suspiciousFlag: z.boolean(),
+    suspiciousReason: z.string().trim().max(300).optional()
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'suspiciousFlag boolean is required.' });
+  }
+
+  const { suspiciousFlag, suspiciousReason } = parsed.data;
   const reqDoc = await EmergencyRequest.findById(req.params.id);
   if (!reqDoc) {
     return res.status(404).json({ message: 'Emergency request not found.' });
   }
 
-  reqDoc.suspiciousFlag = Boolean(suspiciousFlag);
+  reqDoc.suspiciousFlag = suspiciousFlag;
   reqDoc.suspiciousReason = suspiciousReason || '';
   await reqDoc.save();
 

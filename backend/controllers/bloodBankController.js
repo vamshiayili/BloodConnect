@@ -154,10 +154,17 @@ export const getBloodBanks = asyncHandler(async (req, res) => {
 });
 
 export const getNearbyBloodBanks = asyncHandler(async (req, res) => {
-  const { lat, lng, radiusKm = 25, bloodGroup, component } = req.query;
+  const { lat, lng, radiusKm = 25, bloodGroup: rawBloodGroup, component } = req.query;
+  const bloodGroup = typeof rawBloodGroup === 'string' ? rawBloodGroup.replace(/ $/, '+') : rawBloodGroup;
   const coords = parseCoordinates(lat, lng);
   if (!coords) {
     return res.status(400).json({ message: 'Valid lat and lng query parameters are required.' });
+  }
+  if (bloodGroup && !BLOOD_GROUPS.includes(bloodGroup)) {
+    return res.status(400).json({ message: 'Invalid bloodGroup query parameter.' });
+  }
+  if (component && !BLOOD_COMPONENTS.includes(component)) {
+    return res.status(400).json({ message: 'Invalid component query parameter.' });
   }
 
   const maxRadius = Math.min(150, Math.max(1, Number(radiusKm) || 25));
@@ -434,8 +441,22 @@ export const submitBloodBankDocument = asyncHandler(async (req, res) => {
     return res.status(404).json({ message: 'Blood bank profile not found.' });
   }
 
-  const documentType = req.body.documentType || 'license_certificate';
-  const documentNumber = req.body.documentNumber || bank.licenseNumber;
+  const schema = z.object({
+    documentType: z
+      .enum(['license_certificate', 'registration_certificate', 'medical_director_id', 'other'])
+      .default('license_certificate'),
+    documentNumber: z.string().trim().min(3).max(100).optional()
+  });
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid document metadata.' });
+  }
+  if (!req.file && !parsed.data.documentNumber) {
+    return res.status(400).json({ message: 'Please provide a verification file or document number.' });
+  }
+
+  const documentType = parsed.data.documentType;
+  const documentNumber = parsed.data.documentNumber || bank.licenseNumber;
   const fileInfo = await storeVerificationFile(req.file, 'blood_bank');
 
   const doc = await VerificationDocument.create({

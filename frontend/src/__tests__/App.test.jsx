@@ -58,13 +58,17 @@ describe('BloodConnect Frontend App', () => {
     fireEvent.click(langToggle);
   });
 
-  it('shows donor profile fields when donor role is selected on Register page', async () => {
+  it('shows donor profile fields and inline Email/Mobile OTP controls on Register page', async () => {
     window.history.pushState({}, '', '/register');
     render(<App />);
     const roleSelect = await screen.findByLabelText(/Account Role/i);
     fireEvent.change(roleSelect, { target: { value: 'donor' } });
     expect(await screen.findByText(/Voluntary Donor Profile Details/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Blood Group/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send Email OTP/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send Mobile OTP/i })).toBeInTheDocument();
+    expect(screen.getByText(/Email Status/i)).toBeInTheDocument();
+    expect(screen.getByText(/Mobile Status/i)).toBeInTheDocument();
   });
 
   it('redirects unauthenticated access to protected dashboard to Login page', async () => {

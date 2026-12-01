@@ -210,13 +210,27 @@ export const submitHospitalDocument = asyncHandler(async (req, res) => {
     return res.status(404).json({ message: 'Hospital profile not found.' });
   }
 
+  const schema = z.object({
+    documentType: z
+      .enum(['license_certificate', 'registration_certificate', 'medical_director_id', 'other'])
+      .default('registration_certificate'),
+    documentNumber: z.string().trim().min(3).max(100).optional()
+  });
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid document metadata.' });
+  }
+  if (!req.file && !parsed.data.documentNumber) {
+    return res.status(400).json({ message: 'Please provide a verification file or document number.' });
+  }
+
   const doc = await VerificationDocument.create({
     entityType: 'hospital',
     entityModel: 'Hospital',
     entityId: hospital._id,
     submittedBy: req.user._id,
-    documentType: req.body.documentType || 'registration_certificate',
-    documentNumber: req.body.documentNumber || hospital.registrationNumber,
+    documentType: parsed.data.documentType,
+    documentNumber: parsed.data.documentNumber || hospital.registrationNumber,
     ...(await storeVerificationFile(req.file, 'hospital')),
     reviewStatus: 'pending'
   });

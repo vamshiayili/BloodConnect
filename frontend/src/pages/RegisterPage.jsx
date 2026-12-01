@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { UserPlus, ShieldCheck, AlertCircle } from 'lucide-react';
+import { UserPlus, ShieldCheck, AlertCircle, CheckCircle2, Mail, Phone } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import api from '../services/api';
 import { BLOOD_GROUPS, ROLE_DASHBOARD_PATHS } from '../services/constants';
@@ -8,7 +8,7 @@ import { BLOOD_GROUPS, ROLE_DASHBOARD_PATHS } from '../services/constants';
 export default function RegisterPage() {
   const [searchParams] = useSearchParams();
   const initialRole = searchParams.get('role') || 'patient';
-  const { register, refreshMe } = useAuth();
+  const { register } = useAuth();
   const navigate = useNavigate();
 
   const [form, setForm] = useState({
@@ -24,15 +24,179 @@ export default function RegisterPage() {
     consentToLocationSearch: true
   });
 
+  const [emailOtp, setEmailOtp] = useState({
+    code: '',
+    sent: false,
+    verified: false,
+    token: '',
+    cooldown: 0,
+    sending: false,
+    verifying: false,
+    message: '',
+    error: ''
+  });
+
+  const [phoneOtp, setPhoneOtp] = useState({
+    code: '',
+    sent: false,
+    verified: false,
+    token: '',
+    cooldown: 0,
+    sending: false,
+    verifying: false,
+    message: '',
+    error: ''
+  });
+
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
-  const [otpStep, setOtpStep] = useState(null);
-  const [otpCode, setOtpCode] = useState('');
-  const [otpMsg, setOtpMsg] = useState('');
+
+  useEffect(() => {
+    if (emailOtp.cooldown <= 0 && phoneOtp.cooldown <= 0) return;
+    const timer = setInterval(() => {
+      setEmailOtp((prev) =>
+        prev.cooldown > 0 ? { ...prev, cooldown: prev.cooldown - 1 } : prev
+      );
+      setPhoneOtp((prev) =>
+        prev.cooldown > 0 ? { ...prev, cooldown: prev.cooldown - 1 } : prev
+      );
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [emailOtp.cooldown, phoneOtp.cooldown]);
+
+  const handleSendOtp = async (channel) => {
+    const target = channel === 'email' ? form.email.trim() : form.phone.trim();
+    const setState = channel === 'email' ? setEmailOtp : setPhoneOtp;
+
+    if (!target) {
+      setState((prev) => ({
+        ...prev,
+        error:
+          channel === 'email'
+            ? 'Enter your email address first.'
+            : 'Enter your mobile number first.',
+        message: ''
+      }));
+      return;
+    }
+
+    setState((prev) => ({ ...prev, sending: true, error: '', message: '' }));
+    try {
+      const { data } = await api.post('/auth/otp/send', { channel, target });
+      setState((prev) => ({
+        ...prev,
+        sent: true,
+        verified: false,
+        token: '',
+        code: '',
+        cooldown: data.cooldownSeconds || 60,
+        sending: false,
+        message: data.message || 'Verification OTP sent. It expires in 5 minutes.',
+        error: ''
+      }));
+    } catch (err) {
+      setState((prev) => ({
+        ...prev,
+        sending: false,
+        cooldown: err.response?.data?.retryAfterSeconds || prev.cooldown,
+        error: err.response?.data?.message || 'Failed to send verification OTP.',
+        message: ''
+      }));
+    }
+  };
+
+  const handleVerifyOtp = async (channel) => {
+    const target = channel === 'email' ? form.email.trim() : form.phone.trim();
+    const current = channel === 'email' ? emailOtp : phoneOtp;
+    const setState = channel === 'email' ? setEmailOtp : setPhoneOtp;
+
+    if (!current.code.trim()) {
+      setState((prev) => ({
+        ...prev,
+        error: 'Please enter the 6-digit OTP code.',
+        message: ''
+      }));
+      return;
+    }
+
+    setState((prev) => ({ ...prev, verifying: true, error: '', message: '' }));
+    try {
+      const { data } = await api.post('/auth/otp/verify', {
+        channel,
+        target,
+        otp: current.code.trim()
+      });
+      setState((prev) => ({
+        ...prev,
+        verified: true,
+        token: data.verificationToken,
+        verifying: false,
+        message: data.message || 'Verified successfully.',
+        error: ''
+      }));
+    } catch (err) {
+      setState((prev) => ({
+        ...prev,
+        verifying: false,
+        verified: false,
+        token: '',
+        error: err.response?.data?.message || 'OTP verification failed.',
+        message: ''
+      }));
+    }
+  };
+
+  const handleEmailChange = (value) => {
+    setForm((prev) => ({ ...prev, email: value }));
+    setEmailOtp((prev) =>
+      prev.sent || prev.verified || prev.token
+        ? {
+            code: '',
+            sent: false,
+            verified: false,
+            token: '',
+            cooldown: 0,
+            sending: false,
+            verifying: false,
+            message: '',
+            error: ''
+          }
+        : prev
+    );
+  };
+
+  const handlePhoneChange = (value) => {
+    setForm((prev) => ({ ...prev, phone: value }));
+    setPhoneOtp((prev) =>
+      prev.sent || prev.verified || prev.token
+        ? {
+            code: '',
+            sent: false,
+            verified: false,
+            token: '',
+            cooldown: 0,
+            sending: false,
+            verifying: false,
+            message: '',
+            error: ''
+          }
+        : prev
+    );
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+
+    if (!emailOtp.verified || !emailOtp.token) {
+      setError('Please verify your email address with OTP before creating an account.');
+      return;
+    }
+    if (!phoneOtp.verified || !phoneOtp.token) {
+      setError('Please verify your mobile number with OTP before creating an account.');
+      return;
+    }
+
     setLoading(true);
     try {
       const payload = {
@@ -41,6 +205,8 @@ export default function RegisterPage() {
         phone: form.phone,
         password: form.password,
         role: form.role,
+        emailVerificationToken: emailOtp.token,
+        phoneVerificationToken: phoneOtp.token,
         ...(form.role === 'donor'
           ? {
               bloodGroup: form.bloodGroup,
@@ -52,116 +218,13 @@ export default function RegisterPage() {
           : {})
       };
       const data = await register(payload);
-      setOtpStep({
-        role: data.user.role,
-        isSimulated: data.otpVerification?.isSimulated,
-        simulatedOtpPreview: data.otpVerification?.simulatedOtpPreview
-      });
+      navigate(ROLE_DASHBOARD_PATHS[data.user.role] || '/');
     } catch (err) {
       setError(err.response?.data?.message || 'Registration failed. Please check your inputs.');
     } finally {
       setLoading(false);
     }
   };
-
-  const handleVerifyOtp = async (e) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      await api.post('/auth/verify-otp', { otp: otpCode });
-      await refreshMe();
-      navigate(ROLE_DASHBOARD_PATHS[otpStep.role] || '/');
-    } catch (err) {
-      setError(err.response?.data?.message || 'Invalid OTP.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleResendOtp = async () => {
-    try {
-      const { data } = await api.post('/auth/resend-otp');
-      setOtpStep((prev) => ({
-        ...prev,
-        simulatedOtpPreview: data.simulatedOtpPreview
-      }));
-      setOtpMsg('New OTP generated.');
-    } catch {
-      setError('Could not resend OTP.');
-    }
-  };
-
-  if (otpStep) {
-    return (
-      <div className="max-w-md mx-auto px-4 py-12">
-        <div className="bg-white rounded-2xl p-8 border border-slate-200 shadow-sm space-y-5">
-          <div className="flex items-center gap-3">
-            <ShieldCheck className="w-7 h-7 text-crimson-600" />
-            <h1 className="text-xl font-extrabold text-slate-900">Verify Your Account (OTP)</h1>
-          </div>
-          <p className="text-sm text-slate-600">
-            Enter the 6-digit verification OTP sent to your registered contact.
-          </p>
-
-          {otpStep.isSimulated && otpStep.simulatedOtpPreview && (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-              <strong>Demo / Dev Simulated OTP:</strong>{' '}
-              <span className="font-mono font-bold text-sm">{otpStep.simulatedOtpPreview}</span>
-              <p className="mt-1 text-[11px]">
-                Shown only because no external SMS/SMTP provider is configured in this dev environment.
-              </p>
-            </div>
-          )}
-
-          {error && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{error}</span>
-            </div>
-          )}
-          {otpMsg && <p className="text-xs text-emerald-700 font-medium">{otpMsg}</p>}
-
-          <form onSubmit={handleVerifyOtp} className="space-y-4">
-            <div>
-              <label htmlFor="otp-input" className="block text-sm font-medium text-slate-700 mb-1">
-                6-Digit OTP
-              </label>
-              <input
-                id="otp-input"
-                type="text"
-                required
-                value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
-                placeholder="123456"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-crimson-500 focus:border-crimson-500 text-sm tracking-widest font-mono"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2.5 rounded-xl bg-crimson-600 text-white font-semibold hover:bg-crimson-700 disabled:opacity-50"
-            >
-              {loading ? 'Verifying...' : 'Verify & Continue to Dashboard'}
-            </button>
-          </form>
-
-          <div className="flex items-center justify-between text-xs pt-2">
-            <button type="button" onClick={handleResendOtp} className="text-crimson-600 font-semibold hover:underline">
-              Resend OTP
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate(ROLE_DASHBOARD_PATHS[otpStep.role] || '/')}
-              className="text-slate-500 hover:underline"
-            >
-              Skip for now
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="max-w-xl mx-auto px-4 py-12">
@@ -172,7 +235,39 @@ export default function RegisterPage() {
           </div>
           <div>
             <h1 className="text-2xl font-extrabold text-slate-900">Create BloodConnect Account</h1>
-            <p className="text-xs text-slate-500">Select your role to access tailored emergency workflows</p>
+            <p className="text-xs text-slate-500">
+              Select your role and verify both Email &amp; Mobile OTP to register
+            </p>
+          </div>
+        </div>
+
+        {/* Separate Verification Status Summary */}
+        <div className="mb-5 grid grid-cols-2 gap-3">
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
+              emailOtp.verified
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-slate-50 border-slate-200 text-slate-600'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <Mail className="w-3.5 h-3.5" />
+              Email Status
+            </span>
+            <span className="font-bold">{emailOtp.verified ? 'Verified' : 'Unverified'}</span>
+          </div>
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-center justify-between ${
+              phoneOtp.verified
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-slate-50 border-slate-200 text-slate-600'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <Phone className="w-3.5 h-3.5" />
+              Mobile Status
+            </span>
+            <span className="font-bold">{phoneOtp.verified ? 'Verified' : 'Unverified'}</span>
           </div>
         </div>
 
@@ -201,47 +296,167 @@ export default function RegisterPage() {
             </select>
           </div>
 
-          <div className="grid sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="reg-name" className="block text-sm font-medium text-slate-700 mb-1">
-                Full Name / Contact Person
+          <div>
+            <label htmlFor="reg-name" className="block text-sm font-medium text-slate-700 mb-1">
+              Full Name / Contact Person
+            </label>
+            <input
+              id="reg-name"
+              type="text"
+              required
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+            />
+          </div>
+
+          {/* Email + Inline Email OTP */}
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <label htmlFor="reg-email" className="block text-sm font-medium text-slate-700">
+                Email Address
               </label>
-              <input
-                id="reg-name"
-                type="text"
-                required
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
-              />
+              {emailOtp.verified && (
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Email Verified
+                </span>
+              )}
             </div>
-            <div>
-              <label htmlFor="reg-phone" className="block text-sm font-medium text-slate-700 mb-1">
-                Phone Number
+            <div className="flex gap-2">
+              <input
+                id="reg-email"
+                type="email"
+                required
+                value={form.email}
+                onChange={(e) => handleEmailChange(e.target.value)}
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm"
+              />
+              <button
+                type="button"
+                onClick={() => handleSendOtp('email')}
+                disabled={emailOtp.sending || emailOtp.cooldown > 0 || emailOtp.verified}
+                className="px-3.5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {emailOtp.sending
+                  ? 'Sending...'
+                  : emailOtp.cooldown > 0
+                    ? `Resend (${emailOtp.cooldown}s)`
+                    : emailOtp.sent
+                      ? 'Resend OTP'
+                      : 'Send Email OTP'}
+              </button>
+            </div>
+
+            {emailOtp.sent && !emailOtp.verified && (
+              <div className="flex gap-2 pt-1">
+                <input
+                  id="reg-email-otp"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="Enter 6-digit Email OTP"
+                  value={emailOtp.code}
+                  onChange={(e) => setEmailOtp((prev) => ({ ...prev, code: e.target.value }))}
+                  className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-mono tracking-widest"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleVerifyOtp('email')}
+                  disabled={emailOtp.verifying}
+                  className="px-4 py-2 rounded-xl bg-crimson-600 text-white text-xs font-semibold hover:bg-crimson-700 disabled:opacity-50"
+                >
+                  {emailOtp.verifying ? 'Verifying...' : 'Verify Email'}
+                </button>
+              </div>
+            )}
+
+            {emailOtp.message && (
+              <p className="text-xs text-emerald-700 font-medium flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                {emailOtp.message}
+              </p>
+            )}
+            {emailOtp.error && (
+              <p className="text-xs text-red-700 font-medium flex items-center gap-1">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {emailOtp.error}
+              </p>
+            )}
+          </div>
+
+          {/* Mobile + Inline Mobile OTP */}
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <label htmlFor="reg-phone" className="block text-sm font-medium text-slate-700">
+                Mobile Number
               </label>
+              {phoneOtp.verified && (
+                <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                  <CheckCircle2 className="w-3.5 h-3.5" /> Mobile Verified
+                </span>
+              )}
+            </div>
+            <div className="flex gap-2">
               <input
                 id="reg-phone"
                 type="tel"
                 required
+                placeholder="e.g., 9876543210 or +919876543210"
                 value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                onChange={(e) => handlePhoneChange(e.target.value)}
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm"
               />
+              <button
+                type="button"
+                onClick={() => handleSendOtp('phone')}
+                disabled={phoneOtp.sending || phoneOtp.cooldown > 0 || phoneOtp.verified}
+                className="px-3.5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+              >
+                {phoneOtp.sending
+                  ? 'Sending...'
+                  : phoneOtp.cooldown > 0
+                    ? `Resend (${phoneOtp.cooldown}s)`
+                    : phoneOtp.sent
+                      ? 'Resend OTP'
+                      : 'Send Mobile OTP'}
+              </button>
             </div>
-          </div>
 
-          <div>
-            <label htmlFor="reg-email" className="block text-sm font-medium text-slate-700 mb-1">
-              Email Address
-            </label>
-            <input
-              id="reg-email"
-              type="email"
-              required
-              value={form.email}
-              onChange={(e) => setForm({ ...form, email: e.target.value })}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
-            />
+            {phoneOtp.sent && !phoneOtp.verified && (
+              <div className="flex gap-2 pt-1">
+                <input
+                  id="reg-phone-otp"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="Enter 6-digit Mobile OTP"
+                  value={phoneOtp.code}
+                  onChange={(e) => setPhoneOtp((prev) => ({ ...prev, code: e.target.value }))}
+                  className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-mono tracking-widest"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleVerifyOtp('phone')}
+                  disabled={phoneOtp.verifying}
+                  className="px-4 py-2 rounded-xl bg-crimson-600 text-white text-xs font-semibold hover:bg-crimson-700 disabled:opacity-50"
+                >
+                  {phoneOtp.verifying ? 'Verifying...' : 'Verify Mobile'}
+                </button>
+              </div>
+            )}
+
+            {phoneOtp.message && (
+              <p className="text-xs text-emerald-700 font-medium flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                {phoneOtp.message}
+              </p>
+            )}
+            {phoneOtp.error && (
+              <p className="text-xs text-red-700 font-medium flex items-center gap-1">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                {phoneOtp.error}
+              </p>
+            )}
           </div>
 
           <div>
@@ -322,7 +537,7 @@ export default function RegisterPage() {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !emailOtp.verified || !phoneOtp.verified}
             className="w-full py-3 rounded-xl bg-crimson-600 text-white font-bold hover:bg-crimson-700 shadow-sm disabled:opacity-50"
           >
             {loading ? 'Creating account...' : 'Create Account'}

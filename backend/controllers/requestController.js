@@ -242,9 +242,16 @@ export const getEmergencyRequests = asyncHandler(async (req, res) => {
   const pageNum = Math.max(1, Number(page) || 1);
   const limitNum = Math.min(50, Math.max(1, Number(limit) || 20));
 
+  if (status && !REQUEST_STATUSES.includes(status)) {
+    return res.status(400).json({ message: 'Invalid status filter.' });
+  }
+  if (bloodGroup && !BLOOD_GROUPS.includes(bloodGroup)) {
+    return res.status(400).json({ message: 'Invalid bloodGroup filter.' });
+  }
+
   const filter = {};
-  if (status && REQUEST_STATUSES.includes(status)) filter.status = status;
-  if (bloodGroup && BLOOD_GROUPS.includes(bloodGroup)) filter.bloodGroup = bloodGroup;
+  if (status) filter.status = status;
+  if (bloodGroup) filter.bloodGroup = bloodGroup;
   if (city) filter.city = new RegExp(city.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 
   if (req.user.role === 'patient') {
@@ -259,7 +266,7 @@ export const getEmergencyRequests = asyncHandler(async (req, res) => {
     const bank = await BloodBank.findOne({
       $or: [{ ownerUser: req.user._id }, { staffUsers: req.user._id }]
     });
-    if (bank) {
+    if (bank && bank.verificationStatus === 'approved') {
       filter.$or = [
         { 'bloodBankConfirmations.bloodBank': bank._id },
         { city: new RegExp(`^${bank.city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
@@ -269,17 +276,28 @@ export const getEmergencyRequests = asyncHandler(async (req, res) => {
     }
   } else if (req.user.role === 'donor') {
     const profile = await DonorProfile.findOne({ user: req.user._id });
+    if (!profile) {
+      return res.json({
+        requests: [],
+        pagination: { page: pageNum, limit: limitNum, total: 0, pages: 0 }
+      });
+    }
     const compatibleRecipientGroups = BLOOD_GROUPS.filter((rg) =>
-      (COMPATIBLE_DONOR_GROUPS[rg] || []).includes(profile?.bloodGroup)
+      (COMPATIBLE_DONOR_GROUPS[rg] || []).includes(profile.bloodGroup)
     );
     filter.$or = [
       { 'donorResponses.donorUser': req.user._id },
-      {
-        status: { $in: ['Pending', 'Searching', 'Donor Responded'] },
-        ...(compatibleRecipientGroups.length > 0
-          ? { bloodGroup: { $in: compatibleRecipientGroups } }
-          : {})
-      }
+      ...(compatibleRecipientGroups.length > 0
+        ? [
+            {
+              status: { $in: ['Pending', 'Searching', 'Donor Responded'] },
+              bloodGroup: { $in: compatibleRecipientGroups },
+              ...(profile.city
+                ? { city: new RegExp(`^${profile.city.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+                : {})
+            }
+          ]
+        : [])
     ];
   }
 
@@ -318,11 +336,41 @@ export const getEmergencyRequestById = asyncHandler(async (req, res) => {
   const userId = req.user._id.toString();
   const isAdmin = req.user.role === 'admin';
   const isRequester = requestDoc.requester?._id?.toString() === userId;
-  const isDonor = req.user.role === 'donor';
-  const isBloodBank = req.user.role === 'blood_bank';
-  const isHospital = req.user.role === 'hospital';
+  let hasAccess = isAdmin || isRequester;
 
-  if (!isAdmin && !isRequester && !isDonor && !isBloodBank && !isHospital) {
+  if (!hasAccess && req.user.role === 'hospital') {
+    const hospital = await Hospital.findOne({
+      $or: [{ ownerUser: req.user._id }, { staffUsers: req.user._id }]
+    }).select('_id');
+    if (hospital && requestDoc.hospital?.toString() === hospital._id.toString()) {
+      hasAccess = true;
+    }
+  } else if (!hasAccess && req.user.role === 'blood_bank') {
+    const bank = await BloodBank.findOne({
+      $or: [{ ownerUser: req.user._id }, { staffUsers: req.user._id }]
+    }).select('_id city verificationStatus');
+    if (bank && bank.verificationStatus === 'approved') {
+      const inConfirmations = requestDoc.bloodBankConfirmations.some(
+        (b) => b.bloodBank?._id?.toString() === bank._id.toString() || b.bloodBank?.toString() === bank._id.toString()
+      );
+      const sameCity = bank.city && requestDoc.city && bank.city.toLowerCase() === requestDoc.city.toLowerCase();
+      hasAccess = inConfirmations || Boolean(sameCity);
+    }
+  } else if (!hasAccess && req.user.role === 'donor') {
+    const isResponder = requestDoc.donorResponses.some(
+      (r) => r.donorUser?._id?.toString() === userId || r.donorUser?.toString() === userId
+    );
+    if (isResponder) {
+      hasAccess = true;
+    } else if (['Pending', 'Searching', 'Donor Responded'].includes(requestDoc.status)) {
+      const profile = await DonorProfile.findOne({ user: req.user._id }).select('bloodGroup city');
+      const compatible = (COMPATIBLE_DONOR_GROUPS[requestDoc.bloodGroup] || []).includes(profile?.bloodGroup);
+      const sameCity = !profile?.city || !requestDoc.city || profile.city.toLowerCase() === requestDoc.city.toLowerCase();
+      hasAccess = compatible && sameCity;
+    }
+  }
+
+  if (!hasAccess) {
     return res.status(403).json({ message: 'Not authorized to view this emergency request.' });
   }
 
@@ -596,6 +644,28 @@ export const updateRequestStatus = asyncHandler(async (req, res) => {
 
   if (!isRequester && !isAdmin && !isBankMember) {
     return res.status(403).json({ message: 'Not authorized to update status for this request.' });
+  }
+
+  const ALLOWED_TRANSITIONS = {
+    Pending: ['Searching', 'Cancelled', 'Expired'],
+    Searching: ['Donor Responded', 'Blood Bank Confirmed', 'Cancelled', 'Expired'],
+    'Donor Responded': ['Blood Bank Confirmed', 'Searching', 'Cancelled', 'Expired'],
+    'Blood Bank Confirmed': ['Arranged', 'Completed', 'Cancelled'],
+    Arranged: ['Completed', 'Cancelled'],
+    Completed: [],
+    Cancelled: [],
+    Expired: []
+  };
+
+  if (parsed.data.status === 'Blood Bank Confirmed' && req.user.role !== 'blood_bank' && !isAdmin) {
+    return res.status(403).json({ message: 'Only a verified blood bank or admin can confirm stock availability.' });
+  }
+
+  const allowedNext = ALLOWED_TRANSITIONS[requestDoc.status] || [];
+  if (!isAdmin && !allowedNext.includes(parsed.data.status)) {
+    return res.status(400).json({
+      message: `Cannot transition request from ${requestDoc.status} to ${parsed.data.status}.`
+    });
   }
 
   requestDoc.status = parsed.data.status;

@@ -28,64 +28,78 @@ export async function seedDatabaseIfEmpty() {
   const admin = await User.create({
     name: 'Platform Administrator (Sample)',
     email: process.env.SEED_ADMIN_EMAIL || 'admin@bloodconnect.local',
-    phone: '9000000001',
+    phone: '+919000000001',
     password: process.env.SEED_ADMIN_PASSWORD || devPassword,
     role: 'admin',
-    isVerified: true
+    isVerified: true,
+    emailVerified: true,
+    phoneVerified: true
   });
 
   const patientUser = await User.create({
     name: 'Ramesh Kumar (Sample Patient Family)',
     email: 'patient.sample@bloodconnect.local',
-    phone: '9000000002',
+    phone: '+919000000002',
     password: devPassword,
     role: 'patient',
-    isVerified: true
+    isVerified: true,
+    emailVerified: true,
+    phoneVerified: true
   });
 
   const donor1User = await User.create({
     name: 'Ananya Reddy (Sample Donor)',
     email: 'donor1.sample@bloodconnect.local',
-    phone: '9000000003',
+    phone: '+919000000003',
     password: devPassword,
     role: 'donor',
-    isVerified: true
+    isVerified: true,
+    emailVerified: true,
+    phoneVerified: true
   });
 
   const donor2User = await User.create({
     name: 'Karthik Sharma (Sample Donor)',
     email: 'donor2.sample@bloodconnect.local',
-    phone: '9000000004',
+    phone: '+919000000004',
     password: devPassword,
     role: 'donor',
-    isVerified: true
+    isVerified: true,
+    emailVerified: true,
+    phoneVerified: true
   });
 
   const bankOwner1 = await User.create({
     name: 'Dr. Kavitha Rao (Sample Blood Bank Director)',
     email: 'bank1.sample@bloodconnect.local',
-    phone: '9000000005',
+    phone: '+919000000005',
     password: devPassword,
     role: 'blood_bank',
-    isVerified: true
+    isVerified: true,
+    emailVerified: true,
+    phoneVerified: true
   });
 
   const bankOwner2 = await User.create({
     name: 'Dr. Suresh Varma (Sample Blood Bank Director)',
     email: 'bank2.sample@bloodconnect.local',
-    phone: '9000000006',
+    phone: '+919000000006',
     password: devPassword,
     role: 'blood_bank',
-    isVerified: true
+    isVerified: true,
+    emailVerified: true,
+    phoneVerified: true
   });
 
   const hospitalOwner = await User.create({
     name: 'Dr. Meena Devi (Sample Hospital Coordinator)',
     email: 'hospital.sample@bloodconnect.local',
-    phone: '9000000007',
+    phone: '+919000000007',
     password: devPassword,
     role: 'hospital',
-    isVerified: true
+    isVerified: true,
+    emailVerified: true,
+    phoneVerified: true
   });
 
   await DonorProfile.create([
