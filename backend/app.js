@@ -56,6 +56,7 @@ export function createApp() {
     res.json({
       status: 'ok',
       service: 'BloodConnect Backend API',
+      dbConnected: mongoose.connection.readyState === 1,
       health: '/api/health'
     });
   });

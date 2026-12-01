@@ -5,6 +5,7 @@ import { createApp } from './app.js';
 import { initSocket } from './sockets/index.js';
 import { seedDatabaseIfEmpty } from './utils/seed.js';
 import { syncSnapshotToPython } from './services/pythonIntelService.js';
+import serverlessHandler from './api/index.js';
 
 const PORT = Number(process.env.PORT || 5000);
 
@@ -37,7 +38,11 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('[Server] Startup failed:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL && process.env.NODE_ENV !== 'test') {
+  startServer().catch((err) => {
+    console.error('[Server] Startup failed:', err);
+    process.exit(1);
+  });
+}
+
+export default serverlessHandler;

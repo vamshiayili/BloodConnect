@@ -5,6 +5,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 
 import { createApp } from '../app.js';
 import vercelHandler from '../api/index.js';
+import serverExport from '../server.js';
 import User from '../models/User.js';
 import OtpChallenge from '../models/OtpChallenge.js';
 import {
@@ -300,10 +301,15 @@ describe('Email & Mobile OTP Verification Security Suite', () => {
     expect(badTokens.status).toBe(400);
   });
 
-  it('serves / and /api/health via the Vercel serverless handler', async () => {
+  it('serves / and /api/health via the Vercel serverless handler and server.js export', async () => {
     const rootRes = await request(vercelHandler).get('/');
     expect(rootRes.status).toBe(200);
     expect(rootRes.body.status).toBe('ok');
+    expect(rootRes.body.dbConnected).toBe(true);
+
+    const serverRootRes = await request(serverExport).get('/');
+    expect(serverRootRes.status).toBe(200);
+    expect(serverRootRes.body.status).toBe('ok');
 
     const healthRes = await request(vercelHandler).get('/api/health');
     expect(healthRes.status).toBe(200);
